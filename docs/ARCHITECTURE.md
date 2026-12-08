@@ -41,7 +41,7 @@ workflow author explicitly allows it per step.
 
 ## Data model
 
-`users` · `roles` · `group_mappings` · `endpoints` (encrypted `auth_config_enc`) · `endpoint_grants` ·
+`users` (SSO, dev or local, with scrypt hash) · `user_roles` · `roles` · `group_mappings` · `endpoints` (encrypted `auth_config_enc`) · `endpoint_grants` ·
 `workflows` · `runs` · `run_steps` · `audit_events`
 
 ## Security notes
@@ -60,7 +60,7 @@ workflow author explicitly allows it per step.
 |---|---|
 | Runs execute in-process; **run one replica** | Move execution to a queue (Postgres `SKIP LOCKED` or Temporal) to scale out |
 | Vendor calls use each endpoint's service credentials | Per-user delegated OAuth (auth code + PKCE per user, Entra on-behalf-of) as an extra adapter |
-| Tables created with `create_all` | Alembic migrations before the first schema change in a live client |
+| Tables created with `create_all`; new columns added by a small idempotent upgrader on startup | Alembic migrations before a client goes live |
 | No scheduler | Cron triggers per workflow, running as a designated service principal |
 | No SCIM | SCIM 2.0 endpoint for user deprovisioning push |
 | No LLM steps | Bounded agent step: allowed-tool subset, max calls, mandatory approval after |

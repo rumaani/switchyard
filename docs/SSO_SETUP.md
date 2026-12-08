@@ -50,6 +50,19 @@ and Switchyard talks OIDC to Keycloak. In Keycloak: create a realm, add the SAML
 *Group Membership* mapper (claim `groups`, full path off) to the Switchyard client, and point
 `OIDC_DISCOVERY_URL` at `https://<keycloak>/realms/<realm>/.well-known/openid-configuration`.
 
+## Local accounts (alongside SSO)
+
+Admins can create native accounts in **Access → Users → Add local user**: email (the sign-in name), display name,
+roles, and either a generated temporary password (shown once) or one they choose. By default the person must set
+their own password at first sign-in. Passwords are hashed with scrypt; 12+ characters using 3 character classes;
+5 wrong attempts lock the account for 15 minutes (an admin can reset and unlock). Every attempt is in the audit log.
+
+Local accounts bypass the client's SSO — its MFA, conditional access and offboarding don't apply — so use them for
+testing, vendors without SSO, or break-glass, and disable them when done. Many clients will want them off in
+production: set `LOCAL_LOGIN_ENABLED=false`.
+
+Admins can also assign roles directly to SSO users (Access → Users → Roles), on top of what their groups grant.
+
 ## Troubleshooting
 
 - **Signed in, but “no role yet”.** The page lists the groups Switchyard received — map one of those exact values.

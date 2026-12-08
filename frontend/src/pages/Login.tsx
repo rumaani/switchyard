@@ -19,7 +19,36 @@ export default function Login() {
   const toast = useToast();
   const [email, setEmail] = useState("");
   const [groups, setGroups] = useState("");
+  const [localEmail, setLocalEmail] = useState("");
+  const [localPassword, setLocalPassword] = useState("");
+  const [localError, setLocalError] = useState("");
+  const [busy, setBusy] = useState(false);
   const error = new URLSearchParams(window.location.search).get("login_error");
+
+  const localLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true); setLocalError("");
+    try {
+      setMe(await api.post<Me>("/api/auth/local-login", { email: localEmail, password: localPassword }));
+    } catch (err: any) {
+      setLocalError(err.message);
+      setLocalPassword("");
+    }
+    setBusy(false);
+  };
+
+  const localForm = config?.local_login && (
+    <form className="stack gap-s local-form" onSubmit={localLogin}>
+      <input type="email" autoComplete="username" placeholder="Email" value={localEmail}
+        onChange={(e) => setLocalEmail(e.target.value)} required />
+      <input type="password" autoComplete="current-password" placeholder="Password" value={localPassword}
+        onChange={(e) => setLocalPassword(e.target.value)} required />
+      {localError && <div className="alert alert-error small">{localError}</div>}
+      <button className={config.mode === "oidc" ? "btn btn-block" : "btn btn-primary btn-block"} disabled={busy}>
+        {busy ? "Signing in…" : "Sign in with a local account"}
+      </button>
+    </form>
+  );
 
   const devLogin = async (body: { email: string; name?: string; groups: string[] }) => {
     try {
@@ -37,7 +66,10 @@ export default function Login() {
         {error && <div className="alert alert-error">Sign-in failed ({error}). Try again or contact your admin.</div>}
 
         {config?.mode === "oidc" ? (
-          <a className="btn btn-primary btn-block btn-lg" href="/auth/login">Sign in with {config.provider_name}</a>
+          <>
+            <a className="btn btn-primary btn-block btn-lg" href="/auth/login">Sign in with {config.provider_name}</a>
+            {localForm && <><div className="divider"><span>or</span></div>{localForm}</>}
+          </>
         ) : (
           <>
             <div className="alert alert-warn small">
@@ -51,6 +83,7 @@ export default function Login() {
                 </button>
               ))}
             </div>
+            {localForm && <><div className="divider"><span>local account</span></div>{localForm}</>}
             <details className="small">
               <summary>Sign in as someone else</summary>
               <form className="stack gap-s" onSubmit={(e) => { e.preventDefault(); devLogin({ email, groups: groups.split(",").map((g) => g.trim()).filter(Boolean) }); }}>

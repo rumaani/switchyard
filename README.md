@@ -7,7 +7,8 @@
 
 Switchyard is a small, self-hosted control plane you drop into a client environment to:
 
-1. **Sign people in with the client's SSO** (Entra ID, Okta, Ping, Keycloak — anything OIDC; SAML via a broker).
+1. **Sign people in with the client's SSO** (Entra ID, Okta, Ping, Keycloak — anything OIDC; SAML via a broker),
+   plus optional **local accounts** (email + password) that admins create for testers, vendors or break-glass.
 2. **Place users in roles automatically** from their identity-provider groups — no per-user setup.
 3. **Register vendor MCP endpoints by name** (`essbase`, `erp`, `servicenow`…) with the right auth adapter for each.
 4. **Chain tools from several endpoints into workflows** with templated hand-offs, conditions, retries and
@@ -43,7 +44,8 @@ ServiceNow ticket for the breaches. Then sign in as *Adam Auditor* and open the 
 | Area | What you get |
 |---|---|
 | **SSO** | OIDC auth-code + PKCE + nonce (Authlib), id_token validation, groups or app-role claims, IdP logout, signed HttpOnly session cookie, CSRF header check, security headers. `AUTH_MODE=dev` persona picker for local work (refused in production). |
-| **Roles** | Built-in `admin`, `builder`, `operator`, `viewer`, `auditor`, plus custom roles. Ten fine-grained permissions. IdP group → role mappings. `ADMIN_EMAILS` break-glass. |
+| **Local accounts** | Admins create users in Access → Users with a generated or chosen temporary password. scrypt hashing, password policy, forced change at first sign-in, lockout after 5 failures (15 min), admin reset/unlock, every attempt audited. Turn off with `LOCAL_LOGIN_ENABLED=false`. |
+| **Roles** | Built-in `admin`, `builder`, `operator`, `viewer`, `auditor`, plus custom roles. Ten fine-grained permissions. IdP group → role mappings, plus roles assigned directly to any user. `ADMIN_EMAILS` break-glass. |
 | **Endpoint registry** | Streamable HTTP MCP client (JSON *and* SSE responses, session ids, pagination). Auth adapters: none, bearer, API-key header, OAuth client credentials (token caching + refresh on 401). Credentials encrypted at rest, masked in the UI. Tool catalog with read-only/destructive hints. Test-before-save. |
 | **Tool grants** | Per role × endpoint allow-lists with glob patterns (`get_*`). Enforced on direct calls *and* on every workflow step, re-checked at execution time. |
 | **Workflows** | Ordered tool + approval steps, sandboxed Jinja templates (`{{ steps.pull.output.rows }}` keeps its type), `when` conditions, retries, continue-on-error, versioning, run snapshots, cancel, crash recovery. Visual editor + JSON view + validation. |

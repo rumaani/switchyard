@@ -1,6 +1,7 @@
 """Persistent model.
 
     User ──(IdP groups)──> GroupMapping ──> Role ──> permissions
+    User ──(direct)──────> UserRole ─────┘   (local accounts, or extra roles for SSO users)
                                               └──> EndpointGrant (tool allow-list per endpoint)
     Endpoint (vendor MCP server, named) ── tools cache, encrypted auth config
     Workflow (definition JSON) ──> Run ──> RunStep
@@ -30,6 +31,26 @@ class User(Base):
     disabled: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # where the account lives: "sso" (IdP), "local" (native username + password) or "dev"
+    auth_source: Mapped[str | None] = mapped_column(String(16), default="sso", nullable=True)
+    password_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
+    must_change_password: Mapped[bool | None] = mapped_column(Boolean, default=False, nullable=True)
+    failed_logins: Mapped[int | None] = mapped_column(Integer, default=0, nullable=True)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(320), nullable=True)
+
+    direct_roles: Mapped[list[UserRole]] = relationship(cascade="all, delete-orphan")
+
+
+class UserRole(Base):
+    """A role assigned to a user directly by an admin (in addition to roles from IdP groups)."""
+
+    __tablename__ = "user_roles"
+    __table_args__ = (UniqueConstraint("user_id", "role_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    role_id: Mapped[int] = mapped_column(ForeignKey("roles.id", ondelete="CASCADE"))
+    role: Mapped[Role] = relationship()
 
 
 class Role(Base):

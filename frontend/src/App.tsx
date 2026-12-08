@@ -1,6 +1,8 @@
 import { NavLink, Navigate, Route, Routes } from "react-router-dom";
+import { useState } from "react";
 import { useAuth } from "./auth";
-import { Spinner } from "./components/ui";
+import { ChangePassword } from "./components/ChangePassword";
+import { Drawer, Spinner } from "./components/ui";
 import Access from "./pages/Access";
 import Audit from "./pages/Audit";
 import EndpointDetail from "./pages/EndpointDetail";
@@ -32,8 +34,20 @@ const NAV = [
 
 export default function App() {
   const { me, loading, can, logout, config } = useAuth();
+  const [changingPw, setChangingPw] = useState(false);
   if (loading) return <div className="center-screen"><Spinner /></div>;
   if (!me) return <Login />;
+  if (me.must_change_password) {
+    return (
+      <div className="login">
+        <div className="login-card left">
+          <div className="brand big"><Logo /><span>Switchyard</span></div>
+          <h2>Set your password</h2>
+          <ChangePassword forced />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="shell">
@@ -54,9 +68,12 @@ export default function App() {
             <div className="avatar" aria-hidden>{(me.name || me.email).slice(0, 1).toUpperCase()}</div>
             <div className="who-text">
               <strong title={me.email}>{me.name || me.email}</strong>
-              <span>{me.roles.length ? me.roles.join(", ") : "no role"}</span>
+              <span>{me.roles.length ? me.roles.join(", ") : "no role"}{me.auth_source === "local" ? " · local" : ""}</span>
             </div>
           </div>
+          {me.auth_source === "local" && (
+            <button className="btn btn-ghost btn-block" onClick={() => setChangingPw(true)}>Change password</button>
+          )}
           <button className="btn btn-ghost btn-block" onClick={logout}>Sign out</button>
           {config?.mode === "dev" && <div className="env-pill">Dev sign-in mode</div>}
         </div>
@@ -80,6 +97,11 @@ export default function App() {
           </Routes>
         )}
       </main>
+      {changingPw && (
+        <Drawer title="Change password" onClose={() => setChangingPw(false)}>
+          <ChangePassword onDone={() => setChangingPw(false)} />
+        </Drawer>
+      )}
     </div>
   );
 }
@@ -89,7 +111,8 @@ function NoAccess({ groups }: { groups: string[] }) {
     <div className="card narrow">
       <h1>You're signed in, but have no role yet</h1>
       <p className="muted">
-        Access is granted through your identity-provider groups. Ask a Switchyard admin to map one of your groups to a role.
+        Access comes from your identity-provider groups or from a role an admin assigns to you directly.
+        Ask a Switchyard admin to give you a role.
       </p>
       <p className="small">Your groups: {groups.length ? groups.map((g) => <code key={g}>{g}</code>) : <em>none received</em>}</p>
     </div>

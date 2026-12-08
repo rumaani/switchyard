@@ -29,7 +29,8 @@ CSRF_VALUE = "switchyard"
 async def lifespan(app: FastAPI):
     s = get_settings()
     s.validate_for_production()
-    create_all()
+    if added := create_all():
+        log.warning("upgraded database schema: added %s", ", ".join(added))
     with session_scope() as db:
         seed(db)
     if n := recover_interrupted():

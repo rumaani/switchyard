@@ -21,6 +21,7 @@ a read-only token.
 | `DATABASE_URL` | `postgresql+psycopg://<user>:<pass>@<host>:5432/switchyard?sslmode=require` |
 | `AUTH_MODE` + `OIDC_*` | see [SSO_SETUP.md](SSO_SETUP.md) |
 | `ADMIN_EMAILS` | you + the client's platform owner (break-glass) |
+| `LOCAL_LOGIN_ENABLED` | `false` unless the client approves non-SSO accounts |
 | `SEED_DEMO` | `false` |
 
 **Run exactly one replica** in v0.1 (workflow runs execute in-process; see ARCHITECTURE.md).
@@ -101,6 +102,7 @@ real client endpoints.
 - [ ] `ENVIRONMENT=production`, app starts without guard-rail errors
 - [ ] TLS on the custom domain; `PUBLIC_URL` matches it exactly
 - [ ] Redirect + logout URIs registered in the IdP; test sign-in as each role
+- [ ] Local accounts off (`LOCAL_LOGIN_ENABLED=false`) or approved and reviewed
 - [ ] Group → role mappings agreed with the client and recorded (export Access → screenshots or audit CSV)
 - [ ] Endpoint credentials are **service accounts** scoped to least privilege on the vendor side
 - [ ] Endpoint grants reviewed: destructive tools only for roles that need them

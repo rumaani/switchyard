@@ -61,6 +61,25 @@ export interface Me {
   roles: string[];
   permissions: string[];
   is_admin: boolean;
+  auth_source: "sso" | "local" | "dev";
+  must_change_password: boolean;
+}
+
+export interface UserRow {
+  id: number;
+  email: string;
+  name: string;
+  groups: string[];
+  disabled: boolean;
+  auth_source: "sso" | "local" | "dev";
+  roles: string[];
+  group_roles: string[];
+  direct_role_ids: number[];
+  must_change_password: boolean;
+  locked: boolean;
+  last_login_at: string | null;
+  created_by: string | null;
+  temporary_password?: string;
 }
 
 export interface Tool {

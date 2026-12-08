@@ -6,6 +6,7 @@ interface AuthConfig {
   provider_name: string;
   app_name: string;
   environment: string;
+  local_login: boolean;
 }
 
 interface AuthState {

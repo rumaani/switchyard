@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { ago, api, type Endpoint, type Role } from "../api";
+import { ago, api, type Endpoint, type Role, type UserRow } from "../api";
 import { useAuth } from "../auth";
-import { Badge, PageHeader, Spinner, Tabs, useToast } from "../components/ui";
+import { Badge, Drawer, Field, PageHeader, Spinner, Tabs, useToast } from "../components/ui";
 
 type Tab = "mappings" | "roles" | "grants" | "users";
 
@@ -13,7 +13,7 @@ export default function Access() {
   if (!roles) return <Spinner />;
   return (
     <>
-      <PageHeader title="Access" subtitle="Who can do what. People get roles through their identity-provider groups — no per-user setup." />
+      <PageHeader title="Access" subtitle="Who can do what. People get roles from their identity-provider groups, or directly from an admin here (including local accounts)." />
       <Tabs value={tab} onChange={setTab} tabs={[
         { id: "mappings", label: "Group → role" },
         { id: "roles", label: "Roles & permissions" },
@@ -23,7 +23,7 @@ export default function Access() {
       {tab === "mappings" && <Mappings roles={roles} />}
       {tab === "roles" && <Roles roles={roles} reload={loadRoles} />}
       {tab === "grants" && <Grants roles={roles} reload={loadRoles} />}
-      {tab === "users" && <Users />}
+      {tab === "users" && <Users roles={roles} />}
     </>
   );
 }
@@ -174,35 +174,199 @@ function Grants({ roles, reload }: { roles: Role[]; reload: () => void }) {
   );
 }
 
-function Users() {
-  const { me } = useAuth();
-  const [users, setUsers] = useState<any[] | null>(null);
-  const load = () => api.get("/api/access/users").then(setUsers);
+function Users({ roles }: { roles: Role[] }) {
+  const { me, config } = useAuth();
+  const toast = useToast();
+  const [users, setUsers] = useState<UserRow[] | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState<UserRow | null>(null);
+  const [secret, setSecret] = useState<{ email: string; password: string } | null>(null);
+  const [filter, setFilter] = useState("");
+  const load = () => api.get<UserRow[]>("/api/access/users").then(setUsers);
   useEffect(() => { load(); }, []);
   if (!users) return <Spinner />;
+
+  const act = async (fn: () => Promise<any>, ok: string) => {
+    try { await fn(); toast("ok", ok); load(); } catch (e: any) { toast("error", e.message); }
+  };
+  const reset = async (u: UserRow) => {
+    if (!confirm(`Reset the password for ${u.email}? They'll get a temporary password and must change it at next sign-in.`)) return;
+    try {
+      const r = await api.post<UserRow>(`/api/access/users/${u.id}/reset-password`, { must_change_password: true });
+      setSecret({ email: u.email, password: r.temporary_password! });
+      load();
+    } catch (e: any) { toast("error", e.message); }
+  };
+  const shown = users.filter((u) => !filter || `${u.name} ${u.email}`.toLowerCase().includes(filter.toLowerCase()));
+
   return (
     <div className="card flush">
-      <p className="muted small pad">Users appear here after their first sign-in. Roles come from groups; disabling blocks sign-in and stops their running workflows at the next step.</p>
+      <div className="row between pad wrap gap-s" style={{ paddingBottom: 12 }}>
+        <p className="muted small" style={{ margin: 0, maxWidth: 640 }}>
+          SSO users appear after their first sign-in and get roles from their groups; you can add extra roles here.
+          Local users sign in with an email and password and get roles only from here.
+        </p>
+        <div className="row gap-s">
+          <input placeholder="Search users" value={filter} onChange={(e) => setFilter(e.target.value)} style={{ width: 200 }} />
+          {config?.local_login && <button className="btn btn-primary" onClick={() => setAdding(true)}>+ Add local user</button>}
+        </div>
+      </div>
       <table className="table">
-        <thead><tr><th>User</th><th>Roles</th><th>IdP groups</th><th>Last sign-in</th><th /></tr></thead>
+        <thead><tr><th>User</th><th>Type</th><th>Roles</th><th>Last sign-in</th><th /></tr></thead>
         <tbody>
-          {users.map((u) => (
+          {shown.map((u) => (
             <tr key={u.id} className={u.disabled ? "dim" : ""}>
-              <td><strong>{u.name}</strong><br /><span className="small muted">{u.email}</span></td>
-              <td>{u.roles.length ? u.roles.map((r: string) => <Badge key={r} tone="info">{r}</Badge>) : <span className="muted small">none</span>}</td>
-              <td className="small">{u.groups.map((g: string) => <code key={g}>{g}</code>)}</td>
+              <td>
+                <strong>{u.name}</strong><br /><span className="small muted">{u.email}</span>
+                {u.groups.length > 0 && <div className="small">{u.groups.map((g) => <code key={g}>{g}</code>)}</div>}
+              </td>
+              <td>
+                <Badge tone={u.auth_source === "local" ? "warn" : "info"}>{u.auth_source === "local" ? "Local" : u.auth_source === "dev" ? "Dev" : "SSO"}</Badge>
+                {u.locked && <Badge tone="danger">locked</Badge>}
+                {u.must_change_password && <Badge tone="muted" title="Must set a new password at next sign-in">temp password</Badge>}
+                {u.disabled && <Badge tone="muted">disabled</Badge>}
+              </td>
+              <td>
+                {u.roles.length ? u.roles.map((r) => (
+                  <Badge key={r} tone="info" title={u.group_roles.includes(r) ? "From an IdP group" : "Assigned here"}>
+                    {r}{u.group_roles.includes(r) ? " ·g" : ""}
+                  </Badge>
+                )) : <span className="muted small">none</span>}
+              </td>
               <td className="small muted">{ago(u.last_login_at)}</td>
-              <td className="right">
+              <td>
                 {u.id !== me?.id && (
-                  <button className="btn btn-ghost" onClick={async () => { await api.patch(`/api/access/users/${u.id}`, { disabled: !u.disabled }); load(); }}>
-                    {u.disabled ? "Enable" : "Disable"}
-                  </button>
+                  <div className="row-actions">
+                    <button className="btn btn-ghost" onClick={() => setEditing(u)}>Roles</button>
+                    {u.auth_source === "local" && <button className="btn btn-ghost" onClick={() => reset(u)}>{u.locked ? "Unlock & reset" : "Reset password"}</button>}
+                    <button className="btn btn-ghost" onClick={() => act(() => api.patch(`/api/access/users/${u.id}`, { disabled: !u.disabled }), u.disabled ? "User enabled" : "User disabled")}>
+                      {u.disabled ? "Enable" : "Disable"}
+                    </button>
+                    {u.auth_source === "local" && (
+                      <button className="btn btn-ghost danger-text" onClick={() => confirm(`Delete ${u.email}? Their run history stays.`) &&
+                        act(() => api.del(`/api/access/users/${u.id}`), "User deleted")}>Delete</button>
+                    )}
+                  </div>
                 )}
+                {u.id === me?.id && <span className="small muted">you</span>}
               </td>
             </tr>
           ))}
         </tbody>
       </table>
+      {adding && <AddLocalUser roles={roles} onClose={() => setAdding(false)}
+        onCreated={(u) => { setAdding(false); load(); if (u.temporary_password) setSecret({ email: u.email, password: u.temporary_password }); else toast("ok", `${u.email} created`); }} />}
+      {editing && <EditRoles user={editing} roles={roles} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
+      {secret && <SecretDialog {...secret} onClose={() => setSecret(null)} />}
     </div>
+  );
+}
+
+function RoleChecks({ roles, value, onChange, fromGroups = [] }: {
+  roles: Role[]; value: number[]; onChange: (v: number[]) => void; fromGroups?: string[];
+}) {
+  return (
+    <div className="role-checks">
+      {roles.map((r) => {
+        const viaGroup = fromGroups.includes(r.name);
+        return (
+          <label key={r.id} className={viaGroup ? "locked-role" : ""}>
+            <input type="checkbox" checked={viaGroup || value.includes(r.id)} disabled={viaGroup}
+              onChange={(e) => onChange(e.target.checked ? [...value, r.id] : value.filter((x) => x !== r.id))} />
+            <span>
+              <strong>{r.name}</strong>
+              <span className="small muted">{viaGroup ? "Granted by an IdP group — change it in the identity provider" : r.description}</span>
+            </span>
+          </label>
+        );
+      })}
+    </div>
+  );
+}
+
+function AddLocalUser({ roles, onClose, onCreated }: { roles: Role[]; onClose: () => void; onCreated: (u: UserRow) => void }) {
+  const toast = useToast();
+  const [f, setF] = useState({ email: "", name: "", password: "", must_change_password: true });
+  const [roleIds, setRoleIds] = useState<number[]>(roles.filter((r) => r.name === "operator").map((r) => r.id));
+  const [mode, setMode] = useState<"generate" | "set">("generate");
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    setBusy(true);
+    try {
+      onCreated(await api.post<UserRow>("/api/access/users", { ...f, password: mode === "set" ? f.password : "", role_ids: roleIds }));
+    } catch (e: any) { toast("error", e.message); }
+    setBusy(false);
+  };
+  return (
+    <Drawer title="Add local user" onClose={onClose}
+      footer={<><span className="grow" /><button className="btn btn-ghost" onClick={onClose}>Cancel</button>
+        <button className="btn btn-primary" disabled={busy || !f.email || (mode === "set" && !f.password)} onClick={save}>{busy ? "Creating…" : "Create user"}</button></>}>
+      <div className="stack">
+        <div className="alert alert-warn small">
+          Local accounts sit outside your company's SSO, so its MFA and offboarding don't apply. Use them for testing,
+          vendors without SSO, or break-glass access — and disable them when they're no longer needed.
+        </div>
+        <Field label="Email" hint="This is their sign-in name">
+          <input type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} placeholder="tester@client.example" autoFocus />
+        </Field>
+        <Field label="Display name"><input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="Test Operator" /></Field>
+        <Field label="Password">
+          <div className="row gap-m small">
+            <label className="row gap-xs"><input type="radio" checked={mode === "generate"} onChange={() => setMode("generate")} /> Generate a temporary one</label>
+            <label className="row gap-xs"><input type="radio" checked={mode === "set"} onChange={() => setMode("set")} /> Set it myself</label>
+          </div>
+        </Field>
+        {mode === "set" && (
+          <Field label="Initial password" hint="12+ characters, 3 of: lowercase, uppercase, digits, symbols">
+            <input type="password" autoComplete="new-password" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} />
+          </Field>
+        )}
+        <label className="row gap-xs small">
+          <input type="checkbox" checked={f.must_change_password} onChange={(e) => setF({ ...f, must_change_password: e.target.checked })} />
+          Require a new password at first sign-in
+        </label>
+        <Field label="Roles"><RoleChecks roles={roles} value={roleIds} onChange={setRoleIds} /></Field>
+      </div>
+    </Drawer>
+  );
+}
+
+function EditRoles({ user, roles, onClose, onSaved }: { user: UserRow; roles: Role[]; onClose: () => void; onSaved: () => void }) {
+  const toast = useToast();
+  const [ids, setIds] = useState<number[]>(user.direct_role_ids);
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    setBusy(true);
+    try { await api.put(`/api/access/users/${user.id}/roles`, { role_ids: ids }); toast("ok", "Roles saved"); onSaved(); }
+    catch (e: any) { toast("error", e.message); }
+    setBusy(false);
+  };
+  return (
+    <Drawer title={`Roles for ${user.name}`} onClose={onClose}
+      footer={<><span className="grow" /><button className="btn btn-ghost" onClick={onClose}>Cancel</button>
+        <button className="btn btn-primary" disabled={busy} onClick={save}>Save roles</button></>}>
+      <div className="stack">
+        <p className="small muted">{user.email} · {user.auth_source === "local" ? "local account" : "SSO account"}</p>
+        <RoleChecks roles={roles} value={ids} onChange={setIds} fromGroups={user.group_roles} />
+        <p className="small muted">Changes apply on their next click — no need to sign out.</p>
+      </div>
+    </Drawer>
+  );
+}
+
+function SecretDialog({ email, password, onClose }: { email: string; password: string; onClose: () => void }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <Drawer title="Temporary password" onClose={onClose}
+      footer={<><span className="grow" /><button className="btn btn-primary" onClick={onClose}>Done</button></>}>
+      <div className="stack">
+        <p>Give this to <strong>{email}</strong> over a secure channel. It's shown only once; they'll choose their own password when they sign in.</p>
+        <div className="secret-box">
+          <span>{password}</span>
+          <button className="btn" onClick={() => { navigator.clipboard?.writeText(password); setCopied(true); }}>{copied ? "Copied" : "Copy"}</button>
+        </div>
+        <p className="small muted">Sign-in: {window.location.origin} → “Sign in with a local account”.</p>
+      </div>
+    </Drawer>
   );
 }

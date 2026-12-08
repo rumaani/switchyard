@@ -29,6 +29,11 @@ class Settings(BaseSettings):
     admin_emails: str = ""  # comma list; always admin (bootstrap / break-glass)
     session_max_age_s: int = 8 * 3600
 
+    # native username + password accounts, created by admins in Access → Users (alongside SSO)
+    local_login_enabled: bool = True
+    local_max_failed_logins: int = 5
+    local_lockout_minutes: int = 15
+
     oidc_discovery_url: str = ""  # e.g. https://login.microsoftonline.com/<tenant>/v2.0/.well-known/openid-configuration
     oidc_client_id: str = ""
     oidc_client_secret: str = ""

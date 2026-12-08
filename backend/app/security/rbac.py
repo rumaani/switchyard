@@ -1,8 +1,10 @@
 """Role-based access control.
 
-A signed-in user's roles = roles mapped from their IdP groups (+ admin if their email is
-listed in ADMIN_EMAILS). Roles carry permissions (what screens/actions are allowed) and
-endpoint grants (which tools may be called on which endpoint).
+A signed-in user's roles = roles mapped from their IdP groups
+                        + roles an admin assigned directly (the only source for local accounts)
+                        + admin if their email is listed in ADMIN_EMAILS.
+Roles carry permissions (what screens/actions are allowed) and endpoint grants (which tools
+may be called on which endpoint).
 """
 from __future__ import annotations
 
@@ -15,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from ..config import get_settings
 from ..db import get_db
-from ..models import Endpoint, EndpointGrant, GroupMapping, Role, User
+from ..models import Endpoint, EndpointGrant, GroupMapping, Role, User, UserRole
 
 # Permission catalogue. "*" (admin) implies everything.
 PERMISSIONS: dict[str, str] = {
@@ -49,6 +51,8 @@ class Principal:
     email: str
     name: str
     groups: list[str]
+    auth_source: str = "sso"
+    must_change_password: bool = False
     roles: list[str] = field(default_factory=list)
     role_ids: list[int] = field(default_factory=list)
     permissions: set[str] = field(default_factory=set)
@@ -69,6 +73,8 @@ def resolve_roles(db: Session, user: User) -> list[Role]:
             select(Role).join(GroupMapping, GroupMapping.role_id == Role.id).where(GroupMapping.idp_group.in_(groups))
         ).scalars()
         roles.update({r.id: r for r in rows})
+    direct = db.execute(select(Role).join(UserRole, UserRole.role_id == Role.id).where(UserRole.user_id == user.id))
+    roles.update({r.id: r for r in direct.scalars()})
     if user.email.lower() in get_settings().admin_email_set:
         admin = db.execute(select(Role).where(Role.name == "admin")).scalar_one_or_none()
         if admin:
@@ -82,6 +88,7 @@ def build_principal(db: Session, user: User) -> Principal:
     for r in roles:
         perms.update(r.permissions or [])
     return Principal(user_id=user.id, email=user.email, name=user.name, groups=list(user.groups or []),
+                     auth_source=user.auth_source or "sso", must_change_password=bool(user.must_change_password),
                      roles=[r.name for r in roles], role_ids=[r.id for r in roles], permissions=perms)
 
 
@@ -117,6 +124,8 @@ def current_principal(request: Request, db: Session = Depends(get_db)) -> Princi
     if not user or user.disabled:
         request.session.clear()
         raise HTTPException(401, "Not signed in")
+    if user.must_change_password and not request.url.path.startswith("/api/auth/"):
+        raise HTTPException(403, "Password change required")
     return build_principal(db, user)
 
 

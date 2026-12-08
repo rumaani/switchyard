@@ -13,10 +13,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import audit
+from ..config import get_settings
 from ..db import get_db
-from ..models import AuditEvent, Endpoint, EndpointGrant, GroupMapping, Role, User
+from ..models import AuditEvent, Endpoint, EndpointGrant, GroupMapping, Role, User, UserRole, utcnow
+from ..security import passwords
 from ..security.rbac import PERMISSIONS, Principal, require, resolve_roles
-from .auth import client_ip
+from .auth import client_ip, local_subject
 
 router = APIRouter(prefix="/api", tags=["access"])
 manage = require("access.manage")
@@ -162,14 +164,134 @@ def upsert_grant(body: GrantIn, request: Request, db: Session = Depends(get_db),
     return {"ok": True, "tools": tools}
 
 
-# --- users -------------------------------------------------------------------------
+# --- users ---------------------------------------------------------------------------
+
+def _group_roles(db: Session, u: User) -> list[str]:
+    groups = [str(g) for g in (u.groups or [])]
+    if not groups:
+        return []
+    rows = db.execute(select(Role.name).join(GroupMapping, GroupMapping.role_id == Role.id)
+                      .where(GroupMapping.idp_group.in_(groups))).scalars()
+    return sorted(set(rows))
+
+
+def user_json(db: Session, u: User) -> dict:
+    locked = bool(u.locked_until and (u.locked_until.replace(tzinfo=None) > utcnow().replace(tzinfo=None)))
+    return {"id": u.id, "email": u.email, "name": u.name, "groups": u.groups or [], "disabled": u.disabled,
+            "auth_source": u.auth_source or "sso", "roles": [r.name for r in resolve_roles(db, u)],
+            "group_roles": _group_roles(db, u),
+            "direct_role_ids": sorted(ur.role_id for ur in u.direct_roles),
+            "must_change_password": bool(u.must_change_password), "locked": locked,
+            "last_login_at": u.last_login_at, "created_by": u.created_by}
+
+
+def _user(db: Session, user_id: int) -> User:
+    u = db.get(User, user_id)
+    if not u:
+        raise HTTPException(404, "User not found")
+    return u
+
+
+def _set_direct_roles(db: Session, u: User, role_ids: list[int]) -> list[str]:
+    roles = [db.get(Role, rid) for rid in set(role_ids)]
+    if any(r is None for r in roles):
+        raise HTTPException(422, "Unknown role")
+    wanted = {r.id for r in roles}
+    # apply only the difference: replacing the whole list would insert before deleting and
+    # trip the (user_id, role_id) unique constraint for roles that stay
+    for ur in list(u.direct_roles):
+        if ur.role_id not in wanted:
+            u.direct_roles.remove(ur)
+    have = {ur.role_id for ur in u.direct_roles}
+    for rid in sorted(wanted - have):
+        u.direct_roles.append(UserRole(role_id=rid))
+    db.flush()
+    return sorted(r.name for r in roles)
+
 
 @router.get("/access/users")
 def list_users(db: Session = Depends(get_db), _: Principal = Depends(manage)):
-    out = []
-    for u in db.execute(select(User).order_by(User.email)).scalars():
-        out.append({"id": u.id, "email": u.email, "name": u.name, "groups": u.groups or [], "disabled": u.disabled,
-                    "roles": [r.name for r in resolve_roles(db, u)], "last_login_at": u.last_login_at})
+    return [user_json(db, u) for u in db.execute(select(User).order_by(User.email)).scalars()]
+
+
+class LocalUserIn(BaseModel):
+    email: str = Field(min_length=3, max_length=320)
+    name: str = Field(default="", max_length=255)
+    password: str = Field(default="", max_length=256)  # empty = generate one
+    role_ids: list[int] = Field(default_factory=list)
+    must_change_password: bool = True
+
+    @field_validator("email")
+    @classmethod
+    def _e(cls, v: str) -> str:
+        v = v.strip().lower()
+        if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", v):
+            raise ValueError("enter a valid email address (it is the sign-in name)")
+        return v
+
+
+@router.post("/access/users", status_code=201)
+def create_local_user(body: LocalUserIn, request: Request, db: Session = Depends(get_db),
+                      p: Principal = Depends(manage)):
+    if not get_settings().local_login_enabled:
+        raise HTTPException(400, "Local accounts are turned off (LOCAL_LOGIN_ENABLED=false)")
+    if db.execute(select(User).where(User.subject == local_subject(body.email))).scalar_one_or_none():
+        raise HTTPException(409, "A local account with that email already exists")
+    generated = not body.password
+    pw = body.password or passwords.generate_password()
+    if problems := passwords.policy_problems(pw, body.email):
+        raise HTTPException(422, "Password needs: " + "; ".join(problems))
+    u = User(subject=local_subject(body.email), email=body.email, name=body.name.strip() or body.email.split("@")[0],
+             groups=[], auth_source="local", password_hash=passwords.hash_password(pw),
+             must_change_password=body.must_change_password, failed_logins=0, created_by=p.email)
+    db.add(u)
+    db.flush()
+    roles = _set_direct_roles(db, u, body.role_ids)
+    audit.record(db, p.email, "user.create", u.email, detail={"source": "local", "roles": roles,
+                 "must_change_password": body.must_change_password}, ip=client_ip(request))
+    out = user_json(db, u)
+    if generated:
+        out["temporary_password"] = pw  # shown once to the admin; never stored in clear
+    return out
+
+
+class RolesIn(BaseModel):
+    role_ids: list[int]
+
+
+@router.put("/access/users/{user_id}/roles")
+def set_user_roles(user_id: int, body: RolesIn, request: Request, db: Session = Depends(get_db),
+                   p: Principal = Depends(manage)):
+    u = _user(db, user_id)
+    if u.id == p.user_id:
+        raise HTTPException(400, "Ask another admin to change your own roles")
+    before = sorted(r.role.name for r in u.direct_roles)
+    after = _set_direct_roles(db, u, body.role_ids)
+    audit.record(db, p.email, "user.roles", u.email, detail={"before": before, "after": after}, ip=client_ip(request))
+    return user_json(db, u)
+
+
+class ResetIn(BaseModel):
+    password: str = Field(default="", max_length=256)
+    must_change_password: bool = True
+
+
+@router.post("/access/users/{user_id}/reset-password")
+def reset_password(user_id: int, body: ResetIn, request: Request, db: Session = Depends(get_db),
+                   p: Principal = Depends(manage)):
+    u = _user(db, user_id)
+    if u.auth_source != "local":
+        raise HTTPException(400, "Only local accounts have passwords here")
+    generated = not body.password
+    pw = body.password or passwords.generate_password()
+    if problems := passwords.policy_problems(pw, u.email):
+        raise HTTPException(422, "Password needs: " + "; ".join(problems))
+    u.password_hash, u.must_change_password = passwords.hash_password(pw), body.must_change_password
+    u.failed_logins, u.locked_until = 0, None
+    audit.record(db, p.email, "user.reset_password", u.email, ip=client_ip(request))
+    out = user_json(db, u)
+    if generated:
+        out["temporary_password"] = pw
     return out
 
 
@@ -180,11 +302,23 @@ class UserPatch(BaseModel):
 @router.patch("/access/users/{user_id}")
 def patch_user(user_id: int, body: UserPatch, request: Request, db: Session = Depends(get_db),
                p: Principal = Depends(manage)):
-    u = db.get(User, user_id) or _404()
+    u = _user(db, user_id)
     if u.id == p.user_id and body.disabled:
         raise HTTPException(400, "You cannot disable yourself")
     u.disabled = body.disabled
     audit.record(db, p.email, "user.disable" if body.disabled else "user.enable", u.email, ip=client_ip(request))
+    return {"ok": True}
+
+
+@router.delete("/access/users/{user_id}")
+def delete_user(user_id: int, request: Request, db: Session = Depends(get_db), p: Principal = Depends(manage)):
+    u = _user(db, user_id)
+    if u.id == p.user_id:
+        raise HTTPException(400, "You cannot delete yourself")
+    if u.auth_source != "local":
+        raise HTTPException(400, "SSO users are removed in your identity provider; you can disable them here")
+    audit.record(db, p.email, "user.delete", u.email, ip=client_ip(request))
+    db.delete(u)
     return {"ok": True}
 
 

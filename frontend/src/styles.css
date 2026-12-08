@@ -264,3 +264,18 @@ ul.plain { margin: 0; padding-left: 4px; list-style: none; display: grid; gap: 2
   .content { padding: 18px; }
   .stats, .grid-2, .grid-3, .split, .perm-grid { grid-template-columns: 1fr; }
 }
+
+/* local accounts */
+.divider { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; }
+.divider::before, .divider::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.local-form { text-align: left; }
+.login-card.left { text-align: left; }
+.login-card.left .brand { justify-content: flex-start; }
+.secret-box { display: flex; gap: 8px; align-items: center; background: #0f172a; color: #e2e8f0; border-radius: 8px; padding: 10px 12px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 15px; letter-spacing: .02em; }
+.secret-box span { flex: 1; word-break: break-all; }
+.role-checks { display: grid; gap: 6px; }
+.role-checks label { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; cursor: pointer; }
+.role-checks label.locked-role { background: #f9fafb; cursor: default; }
+.role-checks label > span { display: grid; }
+.row-actions { display: flex; gap: 4px; justify-content: flex-end; flex-wrap: wrap; }
+.danger-text { color: var(--danger); }
